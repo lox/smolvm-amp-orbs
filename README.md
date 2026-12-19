@@ -1,3 +1,71 @@
 # smolvm-amp-orbs
 
 Run self-hosted Amp orbs on a Linux KVM host with SmolVM.
+
+This experimental provider boots Amp's default Debian image and updates the
+guest CLI once before the first thread. Each new orb branches from that clean
+parent. SmolVM freezes the parent on the first branch. Only the child gets the
+thread token, via `machine exec --secret-env`. Amp handles checkout and setup.
+
+## Run locally
+
+Use a dedicated, unprivileged Linux account with a private home directory,
+read/write access to `/dev/kvm`, and [SmolVM](https://github.com/smol-machines/smolvm)
+1.42.0 and the [Amp CLI](https://ampcode.com/manual) on `PATH`. The host needs
+outbound access to Amp, its image registry and your Git host. No inbound port
+or Docker daemon is required.
+
+```sh
+mise install
+mise run build
+./smolvm-amp-orbs prepare
+```
+
+Create a [self-hosted provider](https://ampcode.com/docs/orbs/self-hosted)
+in Amp Settings → Orbs. Supply `AMP_ORB_PROVIDER_TOKEN` through your secret
+manager, then run `./smolvm-amp-orbs serve`. Run only one controller per token.
+Select this provider when starting a thread. `serve` prepares a missing parent
+and replaces itself with `amp orb provider`, passing this same executable as
+the job handler.
+
+| Variable | Default | Meaning |
+| --- | ---: | --- |
+| `ORB_CPUS` | 2 | vCPUs per guest at preparation |
+| `ORB_MEMORY_MIB` | 2048 | RAM per guest at preparation |
+| `ORB_MAX_RUNNING` | 1 | Concurrent running children, including resumed orbs |
+
+`prepare` replaces the parent and refuses while any child exists. Run it after
+draining the host to refresh the image or change guest sizing. Paused orbs keep
+their own disk and memory until Amp sends delete. Protect the state directory
+like credentials and monitor free disk space. Inspect it with:
+
+```sh
+smolvm --state-dir "$HOME/.local/state/smolvm-amp-orbs/vm" machine ls --json
+```
+
+The [example systemd unit](systemd/smolvm-amp-orbs.service) expects an `amp-orbs`
+user with home `/var/lib/amp-orbs`, the provider and SmolVM in `/usr/local/bin`,
+and the Amp CLI in that user's `.amp/bin`. Create `/etc/smolvm-amp-orbs.env` as
+root with mode 0600 and a line `AMP_ORB_PROVIDER_TOKEN=...`. Install the unit
+under `/etc/systemd/system`, run `systemctl daemon-reload` and then
+`systemctl enable --now smolvm-amp-orbs`.
+
+## Limits
+
+Use a test host and trusted workspace. Guests use `--block-private` and cannot
+reach private Git servers. Only the default Amp image is supported. The
+provider ignores project snapshot IDs so authenticated guests are never
+templates. Jobs serialize under a local file lock. At capacity a new spawn
+fails rather than evicting another thread. The running limit does not bound
+checkpoint storage or host memory during preparation. Drain before restarting
+the service or host: crash recovery and live upgrades are not supported.
+
+## Verify
+
+Buildkite's hosted queue runs `mise run lint`, `mise run test` and
+`mise run build` via `.buildkite/pipeline.yml`. The controller tests use a
+stand-in for the SmolVM CLI. On a trusted KVM host with `jq`, run
+`mise run integration` to pull the real image, branch two guests, verify
+isolation, pause and resume, and delete them. This uses a temporary home and
+substitutes a local witness for the authenticated bootstrap command. It needs
+no provider token. Never run untrusted pull requests on your provider host.

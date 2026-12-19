@@ -1,0 +1,13 @@
+steps:
+  - label: ':go: Check provider'
+    agents:
+      queue: default
+    plugins:
+      - mise#v1.1.6:
+          install_args: go
+    command:
+      - mise run lint
+      - mise run test
+      - mise run build
+      - ./smolvm-amp-orbs --help
+    timeout_in_minutes: 10

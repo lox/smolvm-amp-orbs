@@ -1,0 +1,117 @@
+package main
+
+import (
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestLifecycle(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	t.Setenv("AMP_ORB_PROVIDER_TOKEN", "controller-only")
+	t.Setenv("ORB_TOKEN", "child-only")
+	t.Setenv("ORB_IMAGE", "us-central1-docker.pkg.dev/amp-prod-0/amp-orb/amp-orb:latest")
+	t.Setenv("ORB_ID", "amp-one")
+	t.Setenv("ORB_MAX_RUNNING", "1")
+	t.Setenv("AMP_URL", "https://example.org")
+	const stub = `#!/bin/sh
+set -eu
+test -z "${AMP_ORB_PROVIDER_TOKEN-}"
+test "$1" = --state-dir && test "$3" = machine || exit 2
+shift 3
+case "$*" in *child-only*|*controller-only*) exit 3;; esac
+case "$*" in
+  *'orb bootstrap') test "$ORB_TOKEN" = child-only;;
+  *) test -z "${ORB_TOKEN-}";;
+esac
+if [ "$1" = ls ]; then echo "$INVENTORY"; else echo "$*" >> "$HOME/calls"; fi
+if [ "$1" = exec ] && [ "${FAIL_EXEC-}" = yes ]; then exit 4; fi
+`
+	if err := os.WriteFile(dir+"/smolvm", []byte(stub), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const running = `[{"name":"amp-one","state":"running"}]`
+	const paused = `[{"name":"amp-one","state":"paused"}]`
+	const base = `[{"name":"base","state":"frozen"}]`
+	const bootstrap = "exec --name amp-one --user user --workdir /home/user --detach --secret-env ORB_TOKEN=ORB_TOKEN --env AMP_URL=https://example.org -- /usr/local/bin/amp orb bootstrap\n"
+	for _, tc := range []struct {
+		name, op, inventory, want string
+		fail                      bool
+	}{
+		{"new", "spawn", base, "branch --from base --freeze-source --branchable --name amp-one\n" + bootstrap, false},
+		{"retry", "spawn", running, bootstrap, false},
+		{"pause", "pause", running, "pause --name amp-one\n", false},
+		{"paused", "pause", paused, "", false},
+		{"resume", "spawn", paused, "resume --name amp-one\n" + bootstrap, false},
+		{"delete", "delete", paused, "delete --name amp-one --force\n", false},
+		{"deleted", "delete", base, "", false},
+		{"full", "spawn", `[{"name":"amp-two","state":"running"}]`, "", true},
+		{"full on resume", "spawn", `[{"name":"amp-two","state":"running"},{"name":"amp-one","state":"paused"}]`, "", true},
+		{"bad inventory", "delete", "bad", "", true},
+		{"missing inventory", "delete", "null", "", true},
+		{"failed branch bootstrap", "spawn", base, "branch --from base --freeze-source --branchable --name amp-one\n" + bootstrap + "delete --name amp-one --force\n", true},
+		{"failed resume bootstrap", "spawn", paused, "resume --name amp-one\n" + bootstrap + "pause --name amp-one\n", true},
+		{"failed reconnect", "spawn", running, bootstrap, true},
+		{"wrong id", "delete", base, "", true},
+		{"missing token", "spawn", base, "", true},
+		{"wrong image", "spawn", base, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("INVENTORY", tc.inventory)
+			t.Setenv("ORB_OPERATION", tc.op)
+			if strings.HasPrefix(tc.name, "failed") {
+				t.Setenv("FAIL_EXEC", "yes")
+			}
+			switch tc.name {
+			case "wrong id":
+				t.Setenv("ORB_ID", "base")
+			case "missing token":
+				t.Setenv("ORB_TOKEN", "")
+			case "wrong image":
+				t.Setenv("ORB_IMAGE", "other")
+			}
+			if err := os.WriteFile(dir+"/calls", nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			err := run(nil)
+			if (err != nil) != tc.fail {
+				t.Fatalf("run: %v", err)
+			}
+			calls, err := os.ReadFile(dir + "/calls")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.TrimSpace(string(calls)) != strings.TrimSpace(tc.want) {
+				t.Fatalf("got %q, want %q", calls, tc.want)
+			}
+		})
+	}
+	t.Run("prepare", func(t *testing.T) {
+		t.Setenv("INVENTORY", paused)
+		t.Setenv("ORB_CPUS", "3")
+		t.Setenv("ORB_MEMORY_MIB", "3072")
+		if err := run([]string{"prepare"}); err == nil {
+			t.Fatal("replaced a parent with a paused child")
+		}
+		t.Setenv("INVENTORY", "[]")
+		if err := run([]string{"prepare"}); err != nil {
+			t.Fatal(err)
+		}
+		calls, err := os.ReadFile(dir + "/calls")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := `create --name base --cpus 3 --mem 1024 --block-private --image ` + image + ` -- sleep infinity
+start --name base --no-workload
+stop --name base
+update --name base --mem 3072
+start --name base --branchable
+exec --name base --user user --workdir /home/user -- /usr/local/bin/amp update --porcelain
+`
+		if !strings.HasSuffix(string(calls), want) {
+			t.Fatalf("got %q, want %q", calls, want)
+		}
+	})
+}

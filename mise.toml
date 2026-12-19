@@ -1,0 +1,15 @@
+[tools]
+go = "1.27.5"
+
+[tasks.build]
+run = "CGO_ENABLED=0 go build -trimpath ."
+
+[tasks.lint]
+run = ['test -z "$(gofmt -l .)"', 'go vet ./...']
+
+[tasks.test]
+run = "go test -race ./..."
+
+[tasks.integration]
+depends = ["build"]
+run = "bash test/kvm.sh"
