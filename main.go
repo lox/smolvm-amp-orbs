@@ -12,12 +12,14 @@ import (
 	"syscall"
 )
 
-const usage = `Usage: smolvm-amp-orbs prepare | serve
+const usage = `Usage: smolvm-amp-orbs prepare | serve | gc
   prepare  Build a fresh parent when no orbs exist
   serve    Ensure a parent exists and run amp orb provider
+  gc       Remove expired project packs, never thread checkpoints
 
 Environment: AMP_ORB_PROVIDER_TOKEN (serve), ORB_CPUS (2),
-ORB_MEMORY_MIB (2048), ORB_MAX_RUNNING (1).`
+ORB_MEMORY_MIB (2048), ORB_MAX_RUNNING (1), ORB_MAX_GUESTS (optional),
+ORB_PROJECT_SNAPSHOTS (0), ORB_REFRESH_HOURS (optional).`
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -39,6 +41,8 @@ func run(args []string) error {
 		return nil
 	case "prepare":
 		return locked(func(m machines) error { return m.prepare(true) })
+	case "gc":
+		return locked(machines.gc)
 	case "serve":
 		if os.Getenv("AMP_ORB_PROVIDER_TOKEN") == "" {
 			return errors.New("set AMP_ORB_PROVIDER_TOKEN")
@@ -54,7 +58,11 @@ func run(args []string) error {
 		if err := locked(func(m machines) error { return m.prepare(false) }); err != nil {
 			return err
 		}
-		return syscall.Exec(amp, []string{"amp", "orb", "provider", self}, os.Environ())
+		argv := []string{"amp", "orb", "provider"}
+		if addr := os.Getenv("ORB_HEALTH_ADDRESS"); addr != "" {
+			argv = append(argv, "--health-address", addr)
+		}
+		return syscall.Exec(amp, append(argv, self), os.Environ())
 	default:
 		return errors.New(usage)
 	}
