@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Exercise real branches and memory checkpoints without connecting to Amp.
+set -euo pipefail
+[[ -r /dev/kvm && -w /dev/kvm ]] || { echo 'Need read/write access to /dev/kvm' >&2; exit 1; }
+unset AMP_ORB_PROVIDER_TOKEN AMP_API_KEY AMP_URL ORB_TOKEN ORB_OPERATION
+REAL_SMOLVM=$(command -v smolvm)
+export REAL_SMOLVM ORB_MAX_RUNNING=1
+export ORB_IMAGE=us-central1-docker.pkg.dev/amp-prod-0/amp-orb/amp-orb:latest
+root=$(mktemp -d)
+export HOME=$root
+vm() { "$REAL_SMOLVM" --state-dir "$root/.local/state/smolvm-amp-orbs/vm" machine "$@"; }
+cleanup() {
+  for name in amp-one amp-two base; do
+    vm delete --name "$name" --force 2>/dev/null || true
+  done
+  vm ls --json | jq -e 'length == 0'
+  rm -rf -- "$root"
+}
+trap cleanup EXIT
+./smolvm-amp-orbs prepare
+
+# Replace only the detached bootstrap payload. A fresh guest must see no
+# witness from its sibling; a resumed one must see the same tmpfs and disk.
+cat > "$root/smolvm" <<'SH'
+#!/usr/bin/env bash
+set -eu
+if [[ $4 == exec ]]; then
+  [[ ${*: -3} == '/usr/local/bin/amp orb bootstrap' ]]
+  set -- "${@:1:$#-3}" bash -ec '
+    test "$(id -un)" = user
+    case "$ORB_TOKEN" in
+      first|second)
+        test ! -e ~/witness && test ! -e /dev/shm/witness || exit 1
+        echo "$ORB_TOKEN" > ~/witness
+        cp ~/witness /dev/shm/witness ;;
+      resumed)
+        grep -qx first ~/witness
+        cmp ~/witness /dev/shm/witness ;;
+      *) exit 1 ;;
+    esac
+    touch ~/"$ORB_TOKEN"'
+fi
+exec "$REAL_SMOLVM" "$@"
+SH
+chmod 700 "$root/smolvm"
+job() { PATH="$root:$PATH" ORB_OPERATION=$1 ORB_ID=$2 ORB_TOKEN=${3-} ./smolvm-amp-orbs; }
+spawn() {
+  job spawn "$1" "$2"
+  vm exec --name "$1" --user user --timeout 30s -- bash -ec 'until test -f "$HOME/$1"; do sleep 0.1; done' bash "$2"
+}
+spawn amp-one first
+if job spawn amp-two second; then echo 'capacity check failed' >&2; exit 1; fi
+job pause amp-one
+job pause amp-one
+vm ls --json | jq -e 'any(.[]; .name == "amp-one" and .state == "paused")'
+spawn amp-two second
+job delete amp-two
+spawn amp-one resumed
+job delete amp-one
+job delete amp-one
+vm ls --json | jq -e 'length == 1 and .[0].name == "base"'

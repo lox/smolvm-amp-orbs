@@ -1,0 +1,22 @@
+[Unit]
+Description=SmolVM provider for Amp orbs
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/dev/kvm
+
+[Service]
+User=amp-orbs
+SupplementaryGroups=kvm
+StateDirectory=amp-orbs
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/amp-orbs
+Environment=HOME=/var/lib/amp-orbs
+Environment=PATH=/var/lib/amp-orbs/.amp/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=/etc/smolvm-amp-orbs.env
+ExecStart=/usr/local/bin/smolvm-amp-orbs serve
+UMask=0077
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target
