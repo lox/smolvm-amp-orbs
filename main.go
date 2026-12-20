@@ -19,6 +19,7 @@ const usage = `Usage: smolvm-amp-orbs prepare | serve | gc
 
 Environment: AMP_ORB_PROVIDER_TOKEN (serve), ORB_CPUS (2),
 ORB_MEMORY_MIB (2048), ORB_MAX_RUNNING (1), ORB_MAX_GUESTS (optional),
+ORB_MIN_FREE_GIB (optional), ORB_HEALTH_ADDRESS (optional),
 ORB_PROJECT_SNAPSHOTS (0), ORB_REFRESH_HOURS (optional).`
 
 func main() {

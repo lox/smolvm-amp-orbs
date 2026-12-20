@@ -16,6 +16,7 @@ func TestLifecycle(t *testing.T) {
 	t.Setenv("ORB_ID", "amp-one")
 	t.Setenv("ORB_MAX_RUNNING", "1")
 	t.Setenv("ORB_MAX_GUESTS", "1")
+	t.Setenv("ORB_MIN_FREE_GIB", "")
 	t.Setenv("ORB_REFRESH_HOURS", "")
 	t.Setenv("ORB_PROJECT_SNAPSHOTS", "0")
 	t.Setenv("AMP_URL", "https://example.org")
@@ -58,6 +59,7 @@ if [ "$1" = exec ] && [ "${FAIL_EXEC-}" = yes ]; then exit 4; fi
 		{"delete", "delete", paused, "delete --name amp-one --force\n", false},
 		{"deleted", "delete", base, "", false},
 		{"stored limit", "spawn", `[{"name":"amp-two","state":"paused"}]`, "", true},
+		{"low disk", "spawn", base, "", true},
 		{"defer refresh", "spawn", `[{"name":"base","state":"frozen"},{"name":"amp-two","state":"paused"}]`, "branch --from base --freeze-source --branchable --name amp-one\n" + bootstrap, false},
 		{"refresh", "spawn", base, "stop --name base\nstart --name base --branchable\nexec --name base --user user --workdir /home/user -- /usr/local/bin/amp update --porcelain\nbranch --from base --freeze-source --branchable --name amp-one\n" + bootstrap, false},
 		{"full", "spawn", `[{"name":"amp-two","state":"running"}]`, "", true},
@@ -78,6 +80,8 @@ if [ "$1" = exec ] && [ "${FAIL_EXEC-}" = yes ]; then exit 4; fi
 				t.Setenv("FAIL_EXEC", "yes")
 			}
 			switch tc.name {
+			case "low disk", "resume", "delete":
+				t.Setenv("ORB_MIN_FREE_GIB", "999999999")
 			case "defer refresh":
 				t.Setenv("ORB_MAX_GUESTS", "2")
 				t.Setenv("ORB_REFRESH_HOURS", "1")

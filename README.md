@@ -34,6 +34,7 @@ the job handler.
 | `ORB_MEMORY_MIB` | 2048 | RAM per guest at preparation |
 | `ORB_MAX_RUNNING` | 1 | Concurrent running children, including resumed orbs |
 | `ORB_MAX_GUESTS` | unset | Total stored children, including paused orbs |
+| `ORB_MIN_FREE_GIB` | unset | Minimum available GiB on the state filesystem after parent refresh for a new guest. Resume and delete remain available. |
 | `ORB_REFRESH_HOURS` | unset | Minimum age before a drained parent checks for a CLI update on the next new spawn |
 | `ORB_HEALTH_ADDRESS` | unset | Controller health listener, e.g. `127.0.0.1:19846` for `/readyz` |
 | `ORB_PROJECT_SNAPSHOTS` | 0 | Set to `1` only for experimental disk packs on a trusted host |

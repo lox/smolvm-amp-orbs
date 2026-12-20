@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"syscall"
 	"time"
 )
 
@@ -39,6 +40,19 @@ func (m machines) saveSnapshot(id, path string) error {
 }
 
 func (m machines) newGuest(id string) error {
+	if os.Getenv("ORB_MIN_FREE_GIB") != "" {
+		minimum, err := positive("ORB_MIN_FREE_GIB", "")
+		if err != nil {
+			return err
+		}
+		var fs syscall.Statfs_t
+		if err := syscall.Statfs(filepath.Dir(m.dir), &fs); err != nil {
+			return fmt.Errorf("check state disk: %w", err)
+		}
+		if free := fs.Bavail * uint64(fs.Bsize) >> 30; free < uint64(minimum) {
+			return fmt.Errorf("state disk has %d GiB available, need %d GiB for a new orb", free, minimum)
+		}
+	}
 	if path := m.snapshot(); path != "" {
 		info, err := os.Stat(path)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
