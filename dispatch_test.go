@@ -273,5 +273,18 @@ exec --name base --user user --workdir /home/user -- /usr/local/bin/amp update -
 		if !strings.HasSuffix(string(calls), want) {
 			t.Fatalf("got %q, want %q", calls, want)
 		}
+		t.Setenv("INVENTORY", `[{"name":"base","state":"stopped"}]`)
+		t.Setenv("ORB_MEMORY_MIB", "1024")
+		t.Setenv("FAIL_EXEC", "yes") // The updater is unavailable during boot.
+		if err := os.WriteFile(dir+"/calls", nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := locked(func(m machines) error { return m.prepare(false) }); err != nil {
+			t.Fatal(err)
+		}
+		want = "update --name base --cpus 3 --mem 1024\nstart --name base --branchable\n"
+		if calls, err := os.ReadFile(dir + "/calls"); err != nil || string(calls) != want {
+			t.Fatalf("restarting prepared parent: %q, %v", calls, err)
+		}
 	})
 }

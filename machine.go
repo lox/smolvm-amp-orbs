@@ -119,10 +119,26 @@ func (m machines) prepare(refresh bool) error {
 	if err != nil {
 		return err
 	}
+	marker := filepath.Join(filepath.Dir(m.dir), "updated")
+	if !refresh && base != "" {
+		if base != "stopped" {
+			return fmt.Errorf("cannot recover parent in state %q", base)
+		}
+		if _, err := os.Stat(marker); err != nil {
+			return fmt.Errorf("cannot confirm parent preparation: %w; inspect before running prepare", err)
+		}
+		if err := m.do("update", "--name", "base", "--cpus", strconv.Itoa(cpus), "--mem", strconv.Itoa(memory)); err != nil {
+			return err
+		}
+		return m.do("start", "--name", "base", "--branchable")
+	}
 	if base != "" {
 		if err := m.do("delete", "--name", "base", "--force"); err != nil {
 			return err
 		}
+	}
+	if err := os.Remove(marker); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	slog.Info("preparing parent", "cpus", cpus, "memory_mib", memory)
 	// Pull with a small guest before enabling checkpointable memory.

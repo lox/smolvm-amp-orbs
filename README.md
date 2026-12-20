@@ -75,7 +75,12 @@ under the same account before stopping the VMMs. It serializes with dispatch,
 attempts every running guest and exits nonzero on failure. The example unit
 does not perform this step. A crash can lose work since the last checkpoint.
 
-After a restart, `serve` leaves a stopped parent's disks untouched while any
+After a restart with no children, `serve` reapplies the configured CPU and
+memory sizes and restarts the prepared parent without fetching an image or
+updating the CLI. A missing preparation marker on a stopped parent requires
+inspection before an explicit `prepare`.
+
+`serve` leaves a stopped parent's disks untouched while any
 children exist. Amp can resume or delete them. The provider rejects new
 guests until the last dependent guest is gone. The next spawn restarts
 the parent without pulling another image. Keep the
