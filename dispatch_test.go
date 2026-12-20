@@ -37,6 +37,15 @@ case "$*" in
   *'orb bootstrap') test "$ORB_TOKEN" = child-only;;
   *) test -z "${ORB_TOKEN-}";;
 esac
+case "$*" in
+  'exec --name amp-one --user 0 --timeout 5s -- /usr/bin/date -u -s @'*)
+    stamp=${12#@}
+    test "${stamp%.*}" -ge "$(($(date +%s)-2))"
+    test "${stamp%.*}" -le "$(date +%s)"
+    echo clock >> "$HOME/calls"
+    test "${FAIL_CLOCK-}" != yes
+    exit 0;;
+esac
 if [ "$1" = ls ]; then echo "$INVENTORY"; else echo "$*" >> "$HOME/calls"; fi
 if [ "$1" = exec ] && [ "${FAIL_EXEC-}" = yes ]; then exit 4; fi
 `
@@ -55,7 +64,8 @@ if [ "$1" = exec ] && [ "${FAIL_EXEC-}" = yes ]; then exit 4; fi
 		{"retry", "spawn", running, bootstrap, false},
 		{"pause", "pause", running, "pause --name amp-one\n", false},
 		{"paused", "pause", paused, "", false},
-		{"resume", "spawn", paused, "resume --name amp-one\n" + bootstrap, false},
+		{"resume", "spawn", paused, "resume --name amp-one\nclock\n" + bootstrap, false},
+		{"clock failure", "spawn", paused, "resume --name amp-one\nclock\npause --name amp-one\n", true},
 		{"delete", "delete", paused, "delete --name amp-one --force\n", false},
 		{"deleted", "delete", base, "", false},
 		{"stored limit", "spawn", `[{"name":"amp-two","state":"paused"}]`, "", true},
@@ -67,7 +77,7 @@ if [ "$1" = exec ] && [ "${FAIL_EXEC-}" = yes ]; then exit 4; fi
 		{"bad inventory", "delete", "bad", "", true},
 		{"missing inventory", "delete", "null", "", true},
 		{"failed branch bootstrap", "spawn", base, "branch --from base --freeze-source --branchable --name amp-one\n" + bootstrap + "delete --name amp-one --force\n", true},
-		{"failed resume bootstrap", "spawn", paused, "resume --name amp-one\n" + bootstrap + "pause --name amp-one\n", true},
+		{"failed resume bootstrap", "spawn", paused, "resume --name amp-one\nclock\n" + bootstrap + "pause --name amp-one\n", true},
 		{"failed reconnect", "spawn", running, bootstrap, true},
 		{"wrong id", "delete", base, "", true},
 		{"missing token", "spawn", base, "", true},
@@ -80,6 +90,8 @@ if [ "$1" = exec ] && [ "${FAIL_EXEC-}" = yes ]; then exit 4; fi
 				t.Setenv("FAIL_EXEC", "yes")
 			}
 			switch tc.name {
+			case "clock failure":
+				t.Setenv("FAIL_CLOCK", "yes")
 			case "low disk", "resume", "delete":
 				t.Setenv("ORB_MIN_FREE_GIB", "999999999")
 			case "defer refresh":

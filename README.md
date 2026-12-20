@@ -6,6 +6,9 @@ This experimental provider boots Amp's default Debian image and updates the
 guest CLI once before the first thread. Each new orb branches from that clean
 parent. SmolVM freezes the parent on the first branch. Only the child gets the
 thread token, via `machine exec --secret-env`. Amp handles checkout and setup.
+After a memory resume, the provider sets the guest wall clock from the host
+as guest root before starting bootstrap as `user`. If the clock update fails,
+the provider attempts to pause the guest again and reports the failure.
 
 ## Run locally
 

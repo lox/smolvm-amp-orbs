@@ -74,7 +74,16 @@ func dispatch(m machines) (result error) {
 			}
 			err = m.newGuest(id)
 		case "paused":
-			err = m.do("resume", "--name", id)
+			if err := m.do("resume", "--name", id); err != nil {
+				return err
+			}
+			// KVM restores the checkpoint's wall clock. Correct it before
+			// bootstrap makes TLS requests with the new thread token.
+			now := time.Now()
+			stamp := fmt.Sprintf("@%d.%09d", now.Unix(), now.Nanosecond())
+			if err := m.do("exec", "--name", id, "--user", "0", "--timeout", "5s", "--", "/usr/bin/date", "-u", "-s", stamp); err != nil {
+				return errors.Join(fmt.Errorf("set guest clock: %w", err), m.do("pause", "--name", id))
+			}
 		case "created", "stopped":
 			err = m.do("start", "--name", id, "--branchable")
 		case "running": // Reconnect the existing guest with the new token.

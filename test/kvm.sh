@@ -57,7 +57,14 @@ job pause amp-one
 vm ls --json | jq -e 'any(.[]; .name == "amp-one" and .state == "paused")'
 spawn amp-two second
 job delete amp-two
+# A restored KVM clock would otherwise lag by at least this interval.
+sleep 3
 spawn amp-one resumed
+before=$(date +%s%3N)
+guest=$(vm exec --name amp-one --user user -- date +%s%3N)
+after=$(date +%s%3N)
+echo "resume clock (ms): host=$before..$after guest=$guest"
+[[ $guest =~ ^[0-9]+$ ]] && (( guest >= before - 1000 && guest <= after + 1000 )) || exit 1
 job delete amp-one
 job delete amp-one
 vm ls --json | jq -e 'length == 1 and .[0].name == "base"'
