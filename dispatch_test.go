@@ -37,7 +37,23 @@ case "$*" in
   *'orb bootstrap') test "$ORB_TOKEN" = child-only;;
   *) test -z "${ORB_TOKEN-}";;
 esac
+case "$*" in
+  'exec --name amp-one --user user --timeout 5s -- /usr/bin/date +%s%N')
+    echo probe >> "$HOME/calls"
+    if [ "${SLOW_PROBE-}" = yes ]; then sleep 1; fi
+    if [ "${SKEW-}" = yes ]; then echo 0; else date +%s%N; fi
+    exit 0;;
+  'exec --name amp-one --user 0 --timeout 5s -- /usr/bin/date -u -s @'*)
+    stamp=${12#@}
+    test "${stamp%.*}" -ge "$(($(date +%s)-2))"
+    test "${stamp%.*}" -le "$(date +%s)"
+    echo clock >> "$HOME/calls"
+    if [ "${SLOW_CLOCK-}" = yes ]; then sleep 1; fi
+    test "${FAIL_CLOCK-}" != yes
+    exit 0;;
+esac
 if [ "$1" = ls ]; then echo "$INVENTORY"; else echo "$*" >> "$HOME/calls"; fi
+if [ "$1" = pause ] && [ "${FAIL_PAUSE-}" = yes ]; then exit 6; fi
 if [ "$1" = exec ] && [ "${FAIL_EXEC-}" = yes ]; then exit 4; fi
 `
 	if err := os.WriteFile(dir+"/smolvm", []byte(stub), 0700); err != nil {
@@ -52,10 +68,16 @@ if [ "$1" = exec ] && [ "${FAIL_EXEC-}" = yes ]; then exit 4; fi
 		fail                      bool
 	}{
 		{"new", "spawn", base, "branch --from base --freeze-source --branchable --name amp-one\n" + bootstrap, false},
-		{"retry", "spawn", running, bootstrap, false},
+		{"retry", "spawn", running, "probe\n" + bootstrap, false},
+		{"retry skew", "spawn", running, "probe\nclock\n" + bootstrap, false},
+		{"slow probe", "spawn", running, "probe\n", true},
 		{"pause", "pause", running, "pause --name amp-one\n", false},
 		{"paused", "pause", paused, "", false},
-		{"resume", "spawn", paused, "resume --name amp-one\n" + bootstrap, false},
+		{"resume", "spawn", paused, "resume --name amp-one\nclock\n" + bootstrap, false},
+		{"clock failure", "spawn", paused, "resume --name amp-one\nclock\npause --name amp-one\n", true},
+		{"slow clock", "spawn", paused, "resume --name amp-one\nclock\npause --name amp-one\n", true},
+		{"rollback failure", "spawn", paused, "resume --name amp-one\nclock\npause --name amp-one\n", true},
+		{"retry clock failure", "spawn", running, "probe\nclock\n", true},
 		{"delete", "delete", paused, "delete --name amp-one --force\n", false},
 		{"deleted", "delete", base, "", false},
 		{"stored limit", "spawn", `[{"name":"amp-two","state":"paused"}]`, "", true},
@@ -67,8 +89,8 @@ if [ "$1" = exec ] && [ "${FAIL_EXEC-}" = yes ]; then exit 4; fi
 		{"bad inventory", "delete", "bad", "", true},
 		{"missing inventory", "delete", "null", "", true},
 		{"failed branch bootstrap", "spawn", base, "branch --from base --freeze-source --branchable --name amp-one\n" + bootstrap + "delete --name amp-one --force\n", true},
-		{"failed resume bootstrap", "spawn", paused, "resume --name amp-one\n" + bootstrap + "pause --name amp-one\n", true},
-		{"failed reconnect", "spawn", running, bootstrap, true},
+		{"failed resume bootstrap", "spawn", paused, "resume --name amp-one\nclock\n" + bootstrap + "pause --name amp-one\n", true},
+		{"failed reconnect", "spawn", running, "probe\n" + bootstrap, true},
 		{"wrong id", "delete", base, "", true},
 		{"missing token", "spawn", base, "", true},
 		{"wrong image", "spawn", base, "", true},
@@ -80,6 +102,20 @@ if [ "$1" = exec ] && [ "${FAIL_EXEC-}" = yes ]; then exit 4; fi
 				t.Setenv("FAIL_EXEC", "yes")
 			}
 			switch tc.name {
+			case "slow probe":
+				t.Setenv("SLOW_PROBE", "yes")
+			case "retry skew":
+				t.Setenv("SKEW", "yes")
+			case "retry clock failure":
+				t.Setenv("SKEW", "yes")
+				t.Setenv("FAIL_CLOCK", "yes")
+			case "slow clock":
+				t.Setenv("SLOW_CLOCK", "yes")
+			case "rollback failure":
+				t.Setenv("FAIL_PAUSE", "yes")
+				fallthrough
+			case "clock failure":
+				t.Setenv("FAIL_CLOCK", "yes")
 			case "low disk", "resume", "delete":
 				t.Setenv("ORB_MIN_FREE_GIB", "999999999")
 			case "defer refresh":
