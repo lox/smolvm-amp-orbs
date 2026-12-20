@@ -62,12 +62,18 @@ if [ "$1" = exec ] && [ "${FAIL_EXEC-}" = yes ]; then exit 4; fi
 	const running = `[{"name":"amp-one","state":"running"}]`
 	const paused = `[{"name":"amp-one","state":"paused"}]`
 	const base = `[{"name":"base","state":"frozen"}]`
+	const recovered = `[{"name":"base","state":"stopped"},{"name":"amp-one","state":"paused"}]`
 	const bootstrap = "exec --name amp-one --user user --workdir /home/user --detach --secret-env ORB_TOKEN=ORB_TOKEN --env AMP_URL=https://example.org -- /usr/local/bin/amp orb bootstrap\n"
 	for _, tc := range []struct {
 		name, op, inventory, want string
 		fail                      bool
 	}{
 		{"new", "spawn", base, "branch --from base --freeze-source --branchable --name amp-one\n" + bootstrap, false},
+		{"second", "spawn", `[{"name":"base","state":"frozen"},{"name":"amp-two","state":"running"}]`, "branch --from base --freeze-source --branchable --name amp-one\n" + bootstrap, false},
+		{"third running", "spawn", `[{"name":"amp-two","state":"running"},{"name":"amp-three","state":"running"}]`, "", true},
+		{"third stored", "spawn", `[{"name":"base","state":"frozen"},{"name":"amp-two","state":"paused"},{"name":"amp-three","state":"running"}]`, "branch --from base --freeze-source --branchable --name amp-one\n" + bootstrap, false},
+		{"fourth stored", "spawn", `[{"name":"amp-two","state":"paused"},{"name":"amp-three","state":"paused"},{"name":"amp-four","state":"paused"}]`, "", true},
+		{"resume after shutdown", "spawn", recovered, "resume --name amp-one\nclock\n" + bootstrap, false},
 		{"retry", "spawn", running, "probe\n" + bootstrap, false},
 		{"retry skew", "spawn", running, "probe\nclock\n" + bootstrap, false},
 		{"slow probe", "spawn", running, "probe\n", true},
@@ -102,6 +108,9 @@ if [ "$1" = exec ] && [ "${FAIL_EXEC-}" = yes ]; then exit 4; fi
 				t.Setenv("FAIL_EXEC", "yes")
 			}
 			switch tc.name {
+			case "second", "third running", "third stored", "fourth stored":
+				t.Setenv("ORB_MAX_RUNNING", "2")
+				t.Setenv("ORB_MAX_GUESTS", "3")
 			case "slow probe":
 				t.Setenv("SLOW_PROBE", "yes")
 			case "retry skew":
@@ -155,6 +164,11 @@ if [ "$1" = exec ] && [ "${FAIL_EXEC-}" = yes ]; then exit 4; fi
 			t.Fatal(err)
 		}
 		t.Setenv("ORB_SNAPSHOT_ID", "project-b")
+		t.Setenv("INVENTORY", paused)
+		if err := run(nil); err == nil {
+			t.Fatal("acknowledged a project pack for an already checkpointed guest")
+		}
+		t.Setenv("INVENTORY", running)
 		t.Setenv("FAIL_PACK", "yes")
 		if err := run(nil); err == nil {
 			t.Fatal("failed pack reported success")
@@ -177,6 +191,61 @@ if [ "$1" = exec ] && [ "${FAIL_EXEC-}" = yes ]; then exit 4; fi
 			if !strings.HasPrefix(string(calls), item.action) {
 				t.Fatalf("%s: %s", item.id, calls)
 			}
+		}
+	})
+	t.Run("new guest during recovery", func(t *testing.T) {
+		t.Setenv("INVENTORY", recovered)
+		t.Setenv("ORB_OPERATION", "spawn")
+		t.Setenv("ORB_ID", "amp-two")
+		t.Setenv("ORB_MAX_GUESTS", "2")
+		if err := os.WriteFile(dir+"/calls", nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := run(nil); err == nil {
+			t.Fatal("admitted a new guest over dependent disks")
+		}
+		if calls, err := os.ReadFile(dir + "/calls"); err != nil || len(calls) != 0 {
+			t.Fatalf("touched storage during recovery: %q, %v", calls, err)
+		}
+		t.Setenv("INVENTORY", `[{"name":"base","state":"stopped"}]`)
+		if err := run(nil); err != nil {
+			t.Fatal(err)
+		}
+		want := "start --name base --branchable\nbranch --from base --freeze-source --branchable --name amp-two\n" + strings.Replace(bootstrap, "amp-one", "amp-two", 1)
+		if calls, err := os.ReadFile(dir + "/calls"); err != nil || string(calls) != want {
+			t.Fatalf("did not reuse drained parent: %q, %v", calls, err)
+		}
+	})
+	t.Run("service stop", func(t *testing.T) {
+		t.Setenv("INVENTORY", `[{"name":"base","state":"frozen"},{"name":"amp-one","state":"running"},{"name":"amp-two","state":"paused"},{"name":"amp-three","state":"running"}]`)
+		for _, fail := range []string{"no", "yes"} {
+			t.Setenv("FAIL_PAUSE", fail)
+			if err := os.WriteFile(dir+"/calls", nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			err := run([]string{"pause-all"})
+			if (err != nil) != (fail == "yes") {
+				t.Fatalf("pause-all: %v", err)
+			}
+			calls, err := os.ReadFile(dir + "/calls")
+			if err != nil || string(calls) != "pause --name amp-one\npause --name amp-three\n" {
+				t.Fatalf("pause calls: %q, %v", calls, err)
+			}
+		}
+	})
+	t.Run("service recovery", func(t *testing.T) {
+		t.Setenv("INVENTORY", recovered)
+		if err := os.WriteFile(dir+"/calls", nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := locked(func(m machines) error { return m.prepare(false) }); err != nil {
+			t.Fatal(err)
+		}
+		if err := run([]string{"prepare"}); err == nil {
+			t.Fatal("explicit rebuild allowed with dependent guests")
+		}
+		if calls, err := os.ReadFile(dir + "/calls"); err != nil || len(calls) != 0 {
+			t.Fatalf("changed backing disks during recovery: %q, %v", calls, err)
 		}
 	})
 	t.Run("prepare", func(t *testing.T) {
@@ -203,6 +272,19 @@ exec --name base --user user --workdir /home/user -- /usr/local/bin/amp update -
 `
 		if !strings.HasSuffix(string(calls), want) {
 			t.Fatalf("got %q, want %q", calls, want)
+		}
+		t.Setenv("INVENTORY", `[{"name":"base","state":"stopped"}]`)
+		t.Setenv("ORB_MEMORY_MIB", "1024")
+		t.Setenv("FAIL_EXEC", "yes") // The updater is unavailable during boot.
+		if err := os.WriteFile(dir+"/calls", nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := locked(func(m machines) error { return m.prepare(false) }); err != nil {
+			t.Fatal(err)
+		}
+		want = "update --name base --cpus 3 --mem 1024\nstart --name base --branchable\n"
+		if calls, err := os.ReadFile(dir + "/calls"); err != nil || string(calls) != want {
+			t.Fatalf("restarting prepared parent: %q, %v", calls, err)
 		}
 	})
 }

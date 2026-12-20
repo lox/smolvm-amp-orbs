@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -71,6 +73,26 @@ func (m machines) states() (map[string]string, error) {
 	return states, nil
 }
 
+func (m machines) pauseAll() error {
+	states, err := m.states()
+	if err != nil {
+		return err
+	}
+	for _, id := range slices.Sorted(maps.Keys(states)) {
+		if !orbID.MatchString(id) {
+			continue
+		}
+		switch states[id] {
+		case "running":
+			err = errors.Join(err, m.do("pause", "--name", id))
+		case "paused", "created", "stopped":
+		default:
+			err = errors.Join(err, fmt.Errorf("cannot checkpoint %s in state %q", id, states[id]))
+		}
+	}
+	return err
+}
+
 func (m machines) prepare(refresh bool) error {
 	states, err := m.states()
 	if err != nil {
@@ -82,6 +104,11 @@ func (m machines) prepare(refresh bool) error {
 		return nil
 	}
 	if len(states) > 0 {
+		if !refresh && base == "stopped" {
+			// A reboot stops the frozen VMM. Its disks still back the children.
+			slog.Info("preserving stopped parent", "guests", len(states))
+			return nil
+		}
 		return errors.New("cannot rebuild parent while orbs exist")
 	}
 	cpus, err := positive("ORB_CPUS", "2")
@@ -92,10 +119,26 @@ func (m machines) prepare(refresh bool) error {
 	if err != nil {
 		return err
 	}
+	marker := filepath.Join(filepath.Dir(m.dir), "updated")
+	if !refresh && base != "" {
+		if base != "stopped" {
+			return fmt.Errorf("cannot recover parent in state %q", base)
+		}
+		if _, err := os.Stat(marker); err != nil {
+			return fmt.Errorf("cannot confirm parent preparation: %w; inspect before running prepare", err)
+		}
+		if err := m.do("update", "--name", "base", "--cpus", strconv.Itoa(cpus), "--mem", strconv.Itoa(memory)); err != nil {
+			return err
+		}
+		return m.do("start", "--name", "base", "--branchable")
+	}
 	if base != "" {
 		if err := m.do("delete", "--name", "base", "--force"); err != nil {
 			return err
 		}
+	}
+	if err := os.Remove(marker); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	slog.Info("preparing parent", "cpus", cpus, "memory_mib", memory)
 	// Pull with a small guest before enabling checkpointable memory.
@@ -141,6 +184,14 @@ func (m machines) admit(states map[string]string) error {
 			return errors.New("stored orb limit reached")
 		}
 	}
+	if base == "stopped" {
+		if count != 0 {
+			return errors.New("parent stopped with dependent orbs: resume or release existing orbs before creating a new one")
+		}
+		if err := m.do("start", "--name", "base", "--branchable"); err != nil {
+			return err
+		}
+	}
 	if count != 0 || base == "" || os.Getenv("ORB_REFRESH_HOURS") == "" {
 		return nil
 	}
@@ -152,15 +203,13 @@ func (m machines) admit(states map[string]string) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if base != "stopped" && err == nil && time.Since(info.ModTime()).Hours() < float64(hours) {
+	if err == nil && time.Since(info.ModTime()).Hours() < float64(hours) {
 		return nil
 	}
 	if base == "frozen" {
 		if err := m.do("stop", "--name", "base"); err != nil {
 			return err
 		}
-	}
-	if base == "frozen" || base == "stopped" {
 		if err := m.do("start", "--name", "base", "--branchable"); err != nil {
 			return err
 		}
