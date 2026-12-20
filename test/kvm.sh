@@ -2,7 +2,7 @@
 # Exercise real branches and memory checkpoints without connecting to Amp.
 set -euo pipefail
 [[ -r /dev/kvm && -w /dev/kvm ]] || { echo 'Need read/write access to /dev/kvm' >&2; exit 1; }
-unset AMP_ORB_PROVIDER_TOKEN AMP_API_KEY AMP_URL ORB_TOKEN ORB_OPERATION
+unset AMP_ORB_PROVIDER_TOKEN AMP_API_KEY AMP_URL ORB_TOKEN ORB_OPERATION ORB_SNAPSHOT_ID ORB_PROJECT_SNAPSHOTS ORB_REFRESH_HOURS
 REAL_SMOLVM=$(command -v smolvm)
 export REAL_SMOLVM ORB_MAX_RUNNING=1
 export ORB_IMAGE=us-central1-docker.pkg.dev/amp-prod-0/amp-orb/amp-orb:latest
@@ -24,8 +24,7 @@ trap cleanup EXIT
 cat > "$root/smolvm" <<'SH'
 #!/usr/bin/env bash
 set -eu
-if [[ $4 == exec ]]; then
-  [[ ${*: -3} == '/usr/local/bin/amp orb bootstrap' ]]
+if [[ $4 == exec && ${*: -3} == '/usr/local/bin/amp orb bootstrap' ]]; then
   set -- "${@:1:$#-3}" bash -ec '
     test "$(id -un)" = user
     case "$ORB_TOKEN" in
@@ -36,6 +35,9 @@ if [[ $4 == exec ]]; then
       resumed)
         grep -qx first ~/witness
         cmp ~/witness /dev/shm/witness ;;
+      restored)
+        grep -qx second ~/witness
+        test ! -e /dev/shm/witness ;;
       *) exit 1 ;;
     esac
     touch ~/"$ORB_TOKEN"'
@@ -58,4 +60,15 @@ job delete amp-two
 spawn amp-one resumed
 job delete amp-one
 job delete amp-one
+vm ls --json | jq -e 'length == 1 and .[0].name == "base"'
+
+# Force an overdue CLI refresh on a drained host. Use a different orb ID
+# for the snapshot reader to rule out resuming the original VM.
+export ORB_REFRESH_HOURS=1 ORB_PROJECT_SNAPSHOTS=1 ORB_SNAPSHOT_ID=demo
+touch -d '2 hours ago' "$root/.local/state/smolvm-amp-orbs/updated"
+spawn amp-one second
+job pause amp-one
+job delete amp-one
+spawn amp-two restored
+job delete amp-two
 vm ls --json | jq -e 'length == 1 and .[0].name == "base"'

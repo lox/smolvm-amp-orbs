@@ -13,3 +13,13 @@ run = "go test -race ./..."
 [tasks.integration]
 depends = ["build"]
 run = "bash test/kvm.sh"
+
+[tasks.package]
+run = '''
+set -eu
+for arch in amd64 arm64; do
+  GOOS=linux GOARCH=$arch CGO_ENABLED=0 go build -trimpath -o "dist/smolvm-amp-orbs-linux-$arch" .
+done
+cd dist
+sha256sum smolvm-amp-orbs-linux-amd64 smolvm-amp-orbs-linux-arm64 > SHA256SUMS
+'''

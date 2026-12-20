@@ -6,12 +6,17 @@ import (
 	"log/slog"
 	"os"
 	"regexp"
+	"time"
 )
 
 var orbID = regexp.MustCompile(`^amp-[a-zA-Z0-9][a-zA-Z0-9-]*$`)
 
-func dispatch(m machines) error {
+func dispatch(m machines) (result error) {
+	start := time.Now()
 	id, op := os.Getenv("ORB_ID"), os.Getenv("ORB_OPERATION")
+	defer func() {
+		slog.Info("job finished", "operation", op, "elapsed_ms", time.Since(start).Milliseconds(), "ok", result == nil)
+	}()
 	if !orbID.MatchString(id) {
 		return errors.New("invalid ORB_ID")
 	}
@@ -28,6 +33,14 @@ func dispatch(m machines) error {
 		}
 		return m.do("delete", "--name", id, "--force")
 	case "pause":
+		if path := m.snapshot(); path != "" && (state == "running" || state == "stopped") {
+			if state == "running" {
+				if err := m.do("stop", "--name", id); err != nil {
+					return err
+				}
+			}
+			return m.saveSnapshot(id, path)
+		}
 		switch state {
 		case "running":
 			return m.do("pause", "--name", id)
@@ -56,7 +69,10 @@ func dispatch(m machines) error {
 		}
 		switch state {
 		case "":
-			err = m.do("branch", "--from", "base", "--freeze-source", "--branchable", "--name", id)
+			if err := m.admit(states); err != nil {
+				return err
+			}
+			err = m.newGuest(id)
 		case "paused":
 			err = m.do("resume", "--name", id)
 		case "created", "stopped":

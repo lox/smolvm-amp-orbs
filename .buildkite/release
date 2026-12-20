@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+tag=${BUILDKITE_TAG:?expected a version tag}
+[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && $BUILDKITE_PULL_REQUEST == false && $BUILDKITE_SOURCE == webhook ]]
+git fetch origin refs/heads/main:refs/remotes/origin/main "refs/tags/$tag:refs/tags/$tag"
+[[ $(git rev-parse "$tag^{commit}") == "$(git rev-parse HEAD)" ]]
+git merge-base --is-ancestor HEAD origin/main
+
+mise run package
+mise install gh@2.106.1
+gh_bin=$(mise which gh --tool gh@2.106.1)
+token=$(buildkite-agent secret get SMOLVM_ORBS_RELEASE_TOKEN)
+test -n "$token"
+GH_TOKEN="$token" "$gh_bin" release create "$tag" --repo lox/smolvm-amp-orbs --verify-tag --generate-notes dist/smolvm-amp-orbs-linux-{amd64,arm64} dist/SHA256SUMS

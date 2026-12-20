@@ -7,8 +7,10 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const image = "us-central1-docker.pkg.dev/amp-prod-0/amp-orb/amp-orb:latest"
@@ -16,7 +18,11 @@ const image = "us-central1-docker.pkg.dev/amp-prod-0/amp-orb/amp-orb:latest"
 type machines struct{ dir string }
 
 func (m machines) command(args ...string) *exec.Cmd {
-	cmd := exec.Command("smolvm", append([]string{"--state-dir", m.dir, "machine"}, args...)...)
+	return m.smolvm(append([]string{"machine"}, args...)...)
+}
+
+func (m machines) smolvm(args ...string) *exec.Cmd {
+	cmd := exec.Command("smolvm", append([]string{"--state-dir", m.dir}, args...)...)
 	cmd.Stderr = os.Stderr
 	// The VMM outlives dispatch. Never let it inherit either Amp token.
 	cmd.Env = []string{"SMOLVM_IMAGE_SEEDS=0"}
@@ -32,9 +38,12 @@ func (m machines) command(args ...string) *exec.Cmd {
 }
 
 func (m machines) do(args ...string) error {
+	start := time.Now()
 	cmd := m.command(args...)
 	cmd.Stdout = os.Stdout
-	if err := cmd.Run(); err != nil {
+	err := cmd.Run()
+	slog.Info("machine", "action", args[0], "elapsed_ms", time.Since(start).Milliseconds(), "ok", err == nil)
+	if err != nil {
 		return fmt.Errorf("machine %s: %w", args[0], err)
 	}
 	return nil
@@ -96,11 +105,65 @@ func (m machines) prepare(refresh bool) error {
 		{"stop", "--name", "base"},
 		{"update", "--name", "base", "--mem", strconv.Itoa(memory)},
 		{"start", "--name", "base", "--branchable"},
-		{"exec", "--name", "base", "--user", "user", "--workdir", "/home/user", "--", "/usr/local/bin/amp", "update", "--porcelain"},
 	} {
 		if err := m.do(args...); err != nil {
 			return errors.Join(err, m.do("delete", "--name", "base", "--force"))
 		}
 	}
+	if err := m.updateCLI(); err != nil {
+		return errors.Join(err, m.do("delete", "--name", "base", "--force"))
+	}
 	return nil
+}
+
+func (m machines) updateCLI() error {
+	if err := m.do("exec", "--name", "base", "--user", "user", "--workdir", "/home/user", "--", "/usr/local/bin/amp", "update", "--porcelain"); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(filepath.Dir(m.dir), "updated"), []byte("ok\n"), 0600)
+}
+
+// A frozen parent's disks back its children, including paused guests. Only
+// thaw it on a drained host, before admitting the next fresh guest.
+func (m machines) admit(states map[string]string) error {
+	base := states["base"]
+	count := len(states)
+	if base != "" {
+		count--
+	}
+	slog.Info("admission", "guests", count)
+	if os.Getenv("ORB_MAX_GUESTS") != "" {
+		limit, err := positive("ORB_MAX_GUESTS", "")
+		if err != nil {
+			return err
+		}
+		if count >= limit {
+			return errors.New("stored orb limit reached")
+		}
+	}
+	if count != 0 || base == "" || os.Getenv("ORB_REFRESH_HOURS") == "" {
+		return nil
+	}
+	hours, err := positive("ORB_REFRESH_HOURS", "")
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(filepath.Join(filepath.Dir(m.dir), "updated"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if base != "stopped" && err == nil && time.Since(info.ModTime()).Hours() < float64(hours) {
+		return nil
+	}
+	if base == "frozen" {
+		if err := m.do("stop", "--name", "base"); err != nil {
+			return err
+		}
+	}
+	if base == "frozen" || base == "stopped" {
+		if err := m.do("start", "--name", "base", "--branchable"); err != nil {
+			return err
+		}
+	}
+	return m.updateCLI()
 }

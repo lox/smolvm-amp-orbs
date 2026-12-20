@@ -15,10 +15,21 @@ func TestLifecycle(t *testing.T) {
 	t.Setenv("ORB_IMAGE", "us-central1-docker.pkg.dev/amp-prod-0/amp-orb/amp-orb:latest")
 	t.Setenv("ORB_ID", "amp-one")
 	t.Setenv("ORB_MAX_RUNNING", "1")
+	t.Setenv("ORB_MAX_GUESTS", "1")
+	t.Setenv("ORB_MIN_FREE_GIB", "")
+	t.Setenv("ORB_REFRESH_HOURS", "")
+	t.Setenv("ORB_PROJECT_SNAPSHOTS", "0")
 	t.Setenv("AMP_URL", "https://example.org")
 	const stub = `#!/bin/sh
 set -eu
 test -z "${AMP_ORB_PROVIDER_TOKEN-}"
+if [ "$3" = pack ]; then
+  test -z "${ORB_TOKEN-}"
+  test "$4 $5 $6 $7 $8" = 'create --from-vm amp-one --include-workspace --output'
+  echo disk > "$9.smolmachine"
+  if [ "${FAIL_PACK-}" = yes ]; then exit 5; fi
+  exit 0
+fi
 test "$1" = --state-dir && test "$3" = machine || exit 2
 shift 3
 case "$*" in *child-only*|*controller-only*) exit 3;; esac
@@ -47,6 +58,10 @@ if [ "$1" = exec ] && [ "${FAIL_EXEC-}" = yes ]; then exit 4; fi
 		{"resume", "spawn", paused, "resume --name amp-one\n" + bootstrap, false},
 		{"delete", "delete", paused, "delete --name amp-one --force\n", false},
 		{"deleted", "delete", base, "", false},
+		{"stored limit", "spawn", `[{"name":"amp-two","state":"paused"}]`, "", true},
+		{"low disk", "spawn", base, "", true},
+		{"defer refresh", "spawn", `[{"name":"base","state":"frozen"},{"name":"amp-two","state":"paused"}]`, "branch --from base --freeze-source --branchable --name amp-one\n" + bootstrap, false},
+		{"refresh", "spawn", base, "stop --name base\nstart --name base --branchable\nexec --name base --user user --workdir /home/user -- /usr/local/bin/amp update --porcelain\nbranch --from base --freeze-source --branchable --name amp-one\n" + bootstrap, false},
 		{"full", "spawn", `[{"name":"amp-two","state":"running"}]`, "", true},
 		{"full on resume", "spawn", `[{"name":"amp-two","state":"running"},{"name":"amp-one","state":"paused"}]`, "", true},
 		{"bad inventory", "delete", "bad", "", true},
@@ -65,6 +80,13 @@ if [ "$1" = exec ] && [ "${FAIL_EXEC-}" = yes ]; then exit 4; fi
 				t.Setenv("FAIL_EXEC", "yes")
 			}
 			switch tc.name {
+			case "low disk", "resume", "delete":
+				t.Setenv("ORB_MIN_FREE_GIB", "999999999")
+			case "defer refresh":
+				t.Setenv("ORB_MAX_GUESTS", "2")
+				t.Setenv("ORB_REFRESH_HOURS", "1")
+			case "refresh":
+				t.Setenv("ORB_REFRESH_HOURS", "1")
 			case "wrong id":
 				t.Setenv("ORB_ID", "base")
 			case "missing token":
@@ -88,6 +110,39 @@ if [ "$1" = exec ] && [ "${FAIL_EXEC-}" = yes ]; then exit 4; fi
 			}
 		})
 	}
+	t.Run("snapshot routing", func(t *testing.T) {
+		t.Setenv("ORB_PROJECT_SNAPSHOTS", "1")
+		t.Setenv("ORB_SNAPSHOT_ID", "project-a")
+		t.Setenv("INVENTORY", running)
+		t.Setenv("ORB_OPERATION", "pause")
+		if err := run(nil); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("ORB_SNAPSHOT_ID", "project-b")
+		t.Setenv("FAIL_PACK", "yes")
+		if err := run(nil); err == nil {
+			t.Fatal("failed pack reported success")
+		}
+		t.Setenv("INVENTORY", base)
+		t.Setenv("ORB_OPERATION", "spawn")
+		t.Setenv("ORB_ID", "amp-two")
+		for _, item := range []struct{ id, action string }{{"project-a", "create --name amp-two --from "}, {"project-b", "branch --from base "}} {
+			t.Setenv("ORB_SNAPSHOT_ID", item.id)
+			if err := os.WriteFile(dir+"/calls", nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := run(nil); err != nil {
+				t.Fatal(err)
+			}
+			calls, err := os.ReadFile(dir + "/calls")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasPrefix(string(calls), item.action) {
+				t.Fatalf("%s: %s", item.id, calls)
+			}
+		}
+	})
 	t.Run("prepare", func(t *testing.T) {
 		t.Setenv("INVENTORY", paused)
 		t.Setenv("ORB_CPUS", "3")
