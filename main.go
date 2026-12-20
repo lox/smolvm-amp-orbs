@@ -12,9 +12,10 @@ import (
 	"syscall"
 )
 
-const usage = `Usage: smolvm-amp-orbs prepare | serve | gc
+const usage = `Usage: smolvm-amp-orbs prepare | serve | pause-all | gc
   prepare  Build a fresh parent when no orbs exist
-  serve    Ensure a parent exists and run amp orb provider
+  serve    Prepare or recover local state and run amp orb provider
+  pause-all  Checkpoint running orbs after stopping the controller
   gc       Remove expired project packs, never thread checkpoints
 
 Environment: AMP_ORB_PROVIDER_TOKEN (serve), ORB_CPUS (2),
@@ -44,6 +45,8 @@ func run(args []string) error {
 		return locked(func(m machines) error { return m.prepare(true) })
 	case "gc":
 		return locked(machines.gc)
+	case "pause-all":
+		return locked(machines.pauseAll)
 	case "serve":
 		if os.Getenv("AMP_ORB_PROVIDER_TOKEN") == "" {
 			return errors.New("set AMP_ORB_PROVIDER_TOKEN")

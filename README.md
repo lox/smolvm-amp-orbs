@@ -3,7 +3,7 @@
 Run self-hosted Amp orbs on a Linux KVM host with SmolVM.
 
 This experimental provider boots Amp's default Debian image and updates the
-guest CLI once before the first thread. Each new orb branches from that clean
+guest CLI once before the first thread. New orbs normally branch from that clean
 parent. SmolVM freezes the parent on the first branch. Only the child gets the
 thread token, via `machine exec --secret-env`. Amp handles checkout and setup.
 On resume, the provider sets the guest wall clock from the host as guest root
@@ -66,8 +66,21 @@ Use a test host and trusted workspace. Guests use `--block-private` and cannot
 reach private Git servers. Only the default Amp image is supported.
 Jobs serialize under a local file lock. At capacity a new spawn
 fails rather than evicting another thread. The running limit does not bound
-checkpoint storage or host memory during preparation. Drain before restarting
-the service or host: crash recovery and live upgrades are not supported.
+checkpoint storage or host memory during preparation.
+
+For planned maintenance, let work finish and archive active threads. Verify
+that all guests are paused before stopping the service. A supervisor that can
+stop the controller while leaving VMMs alive can run `smolvm-amp-orbs pause-all`
+under the same account before stopping the VMMs. It serializes with dispatch,
+attempts every running guest and exits nonzero on failure. The example unit
+does not perform this step. A crash can lose work since the last checkpoint.
+
+After a restart, `serve` leaves a stopped parent's disks untouched while any
+children exist. Amp can resume or delete them. The provider rejects new
+guests until the last dependent guest is gone. The next spawn restarts
+the parent without pulling another image. Keep the
+SmolVM version and host compatible with saved checkpoints. Drain completely
+before changing guest sizes, upgrading SmolVM or replacing the parent.
 
 Use a dedicated filesystem to cap disk usage and enable **Idle Orb Cleanup** in
 Amp Settings to reclaim old threads. Only Amp decides when to delete a thread
