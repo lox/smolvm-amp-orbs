@@ -73,7 +73,10 @@ func dispatch(m machines) (result error) {
 		}
 		return m.do("delete", "--name", id, "--force")
 	case "pause":
-		if path := m.snapshot(); path != "" && (state == "running" || state == "stopped") {
+		if path := m.snapshot(); path != "" {
+			if state != "running" && state != "stopped" {
+				return fmt.Errorf("cannot export project snapshot from state %q; start the guest before retrying", state)
+			}
 			if state == "running" {
 				if err := m.do("stop", "--name", id); err != nil {
 					return err

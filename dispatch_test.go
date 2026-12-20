@@ -164,6 +164,11 @@ if [ "$1" = exec ] && [ "${FAIL_EXEC-}" = yes ]; then exit 4; fi
 			t.Fatal(err)
 		}
 		t.Setenv("ORB_SNAPSHOT_ID", "project-b")
+		t.Setenv("INVENTORY", paused)
+		if err := run(nil); err == nil {
+			t.Fatal("acknowledged a project pack for an already checkpointed guest")
+		}
+		t.Setenv("INVENTORY", running)
 		t.Setenv("FAIL_PACK", "yes")
 		if err := run(nil); err == nil {
 			t.Fatal("failed pack reported success")
@@ -206,7 +211,8 @@ if [ "$1" = exec ] && [ "${FAIL_EXEC-}" = yes ]; then exit 4; fi
 		if err := run(nil); err != nil {
 			t.Fatal(err)
 		}
-		if calls, err := os.ReadFile(dir + "/calls"); err != nil || !strings.HasPrefix(string(calls), "start --name base --branchable\n") || !strings.Contains(string(calls), "branch --from base ") {
+		want := "start --name base --branchable\nbranch --from base --freeze-source --branchable --name amp-two\n" + strings.Replace(bootstrap, "amp-one", "amp-two", 1)
+		if calls, err := os.ReadFile(dir + "/calls"); err != nil || string(calls) != want {
 			t.Fatalf("did not reuse drained parent: %q, %v", calls, err)
 		}
 	})

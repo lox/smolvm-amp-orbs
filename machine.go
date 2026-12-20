@@ -175,7 +175,6 @@ func (m machines) admit(states map[string]string) error {
 		if err := m.do("start", "--name", "base", "--branchable"); err != nil {
 			return err
 		}
-		return m.updateCLI()
 	}
 	if count != 0 || base == "" || os.Getenv("ORB_REFRESH_HOURS") == "" {
 		return nil
