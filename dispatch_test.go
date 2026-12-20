@@ -43,10 +43,12 @@ case "$*" in
     test "${stamp%.*}" -ge "$(($(date +%s)-2))"
     test "${stamp%.*}" -le "$(date +%s)"
     echo clock >> "$HOME/calls"
+    if [ "${SLOW_CLOCK-}" = yes ]; then sleep 1; fi
     test "${FAIL_CLOCK-}" != yes
     exit 0;;
 esac
 if [ "$1" = ls ]; then echo "$INVENTORY"; else echo "$*" >> "$HOME/calls"; fi
+if [ "$1" = pause ] && [ "${FAIL_PAUSE-}" = yes ]; then exit 6; fi
 if [ "$1" = exec ] && [ "${FAIL_EXEC-}" = yes ]; then exit 4; fi
 `
 	if err := os.WriteFile(dir+"/smolvm", []byte(stub), 0700); err != nil {
@@ -61,11 +63,14 @@ if [ "$1" = exec ] && [ "${FAIL_EXEC-}" = yes ]; then exit 4; fi
 		fail                      bool
 	}{
 		{"new", "spawn", base, "branch --from base --freeze-source --branchable --name amp-one\n" + bootstrap, false},
-		{"retry", "spawn", running, bootstrap, false},
+		{"retry", "spawn", running, "clock\n" + bootstrap, false},
 		{"pause", "pause", running, "pause --name amp-one\n", false},
 		{"paused", "pause", paused, "", false},
 		{"resume", "spawn", paused, "resume --name amp-one\nclock\n" + bootstrap, false},
 		{"clock failure", "spawn", paused, "resume --name amp-one\nclock\npause --name amp-one\n", true},
+		{"slow clock", "spawn", paused, "resume --name amp-one\nclock\npause --name amp-one\n", true},
+		{"rollback failure", "spawn", paused, "resume --name amp-one\nclock\npause --name amp-one\n", true},
+		{"retry clock failure", "spawn", running, "clock\n", true},
 		{"delete", "delete", paused, "delete --name amp-one --force\n", false},
 		{"deleted", "delete", base, "", false},
 		{"stored limit", "spawn", `[{"name":"amp-two","state":"paused"}]`, "", true},
@@ -78,7 +83,7 @@ if [ "$1" = exec ] && [ "${FAIL_EXEC-}" = yes ]; then exit 4; fi
 		{"missing inventory", "delete", "null", "", true},
 		{"failed branch bootstrap", "spawn", base, "branch --from base --freeze-source --branchable --name amp-one\n" + bootstrap + "delete --name amp-one --force\n", true},
 		{"failed resume bootstrap", "spawn", paused, "resume --name amp-one\nclock\n" + bootstrap + "pause --name amp-one\n", true},
-		{"failed reconnect", "spawn", running, bootstrap, true},
+		{"failed reconnect", "spawn", running, "clock\n" + bootstrap, true},
 		{"wrong id", "delete", base, "", true},
 		{"missing token", "spawn", base, "", true},
 		{"wrong image", "spawn", base, "", true},
@@ -90,7 +95,12 @@ if [ "$1" = exec ] && [ "${FAIL_EXEC-}" = yes ]; then exit 4; fi
 				t.Setenv("FAIL_EXEC", "yes")
 			}
 			switch tc.name {
-			case "clock failure":
+			case "slow clock":
+				t.Setenv("SLOW_CLOCK", "yes")
+			case "rollback failure":
+				t.Setenv("FAIL_PAUSE", "yes")
+				fallthrough
+			case "clock failure", "retry clock failure":
 				t.Setenv("FAIL_CLOCK", "yes")
 			case "low disk", "resume", "delete":
 				t.Setenv("ORB_MIN_FREE_GIB", "999999999")

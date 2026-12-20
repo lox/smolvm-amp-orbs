@@ -73,20 +73,28 @@ func dispatch(m machines) (result error) {
 				return err
 			}
 			err = m.newGuest(id)
-		case "paused":
-			if err := m.do("resume", "--name", id); err != nil {
-				return err
+		case "paused", "running":
+			if state == "paused" {
+				if err := m.do("resume", "--name", id); err != nil {
+					return err
+				}
 			}
-			// KVM restores the checkpoint's wall clock. Correct it before
-			// bootstrap makes TLS requests with the new thread token.
+			// A failed pause after a clock error can leave a resumed guest running.
 			now := time.Now()
 			stamp := fmt.Sprintf("@%d.%09d", now.Unix(), now.Nanosecond())
-			if err := m.do("exec", "--name", id, "--user", "0", "--timeout", "5s", "--", "/usr/bin/date", "-u", "-s", stamp); err != nil {
-				return errors.Join(fmt.Errorf("set guest clock: %w", err), m.do("pause", "--name", id))
+			err = m.do("exec", "--name", id, "--user", "0", "--timeout", "5s", "--", "/usr/bin/date", "-u", "-s", stamp)
+			if err == nil && time.Since(now) > time.Second {
+				err = errors.New("timestamp more than one second old")
+			}
+			if err != nil {
+				err = fmt.Errorf("set guest clock: %w", err)
+				if state == "paused" {
+					return errors.Join(err, m.do("pause", "--name", id))
+				}
+				return err
 			}
 		case "created", "stopped":
 			err = m.do("start", "--name", id, "--branchable")
-		case "running": // Reconnect the existing guest with the new token.
 		default:
 			return fmt.Errorf("cannot spawn from state %q", state)
 		}
